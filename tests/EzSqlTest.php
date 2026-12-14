@@ -513,8 +513,13 @@ class EzSqlTest extends TestCase
         $samples = ['', 'plain', "O'Brien", 'a"b', "back\\slash", "nul\0byte", "ctrl-z\x1a", "line\nbreak\r", 'বাংলা', 'emoji 😀',
             '%_', '`tick`', "'; DROP TABLE x; --", str_repeat("'\\", 50), '?', ':name', ':ezp1', '12', '-0', '1e3'];
         foreach ($samples as $s) {
-            self::assertSame($this->db->get_var("SELECT '".$this->db->escape($s)."'"), $this->db->get_var('SELECT '.EzSql::param($s)), bin2hex($s));
+            $literal = "SELECT '".$this->db->escape($s)."'";
+            $bound = 'SELECT '.EzSql::param($s);
+            self::assertSame($this->db->get_var($literal), $this->db->get_var($bound), bin2hex($s));
+            self::assertSame($literal, EzSql::interpolate($bound), 'interpolate() writes the value as escape() would: '.bin2hex($s));
         }
+        $inQuotes = "SELECT ':ezp1', ".EzSql::param('x')." -- ".EzSql::param('y');
+        self::assertMatchesRegularExpression("/^SELECT ':ezp1', 'x' -- :ezp[0-9a-f]{8}_\d+$/", EzSql::interpolate($inQuotes), 'quoted text and comments stay as they are');
     }
 
     public function testParamMistakesFailLoudly(): void

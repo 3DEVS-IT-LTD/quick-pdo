@@ -431,6 +431,22 @@ class EzSql
         return $placeholders ? implode(',', $placeholders) : self::param('');
     }
 
+    /**
+     * The SQL with its param() values written in as quoted literals, to show or check SQL (debug
+     * output, tests). Run the SQL itself, not this: the server should receive the bound values.
+     */
+    public static function interpolate(string $sql): string
+    {
+        $prefix = ':'.self::$registered_prefix;
+        if (!self::$registered || strpos($sql, $prefix) === false) return $sql;
+        return preg_replace_callback('/(\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*"|`[^`]*`|--[^\n]*|\/\*.*?\*\/)|'.preg_quote($prefix, '/').'(\d+)\b/s', function ($m) {
+            if (($m[2] ?? '') === '') return $m[0];
+            $value = self::$registered[self::$registered_prefix.$m[2]] ?? null;
+            if ($value === null) return $m[0];
+            return "'".strtr($value, ['\\' => '\\\\', "\0" => '\\0', "\n" => '\\n', "\r" => '\\r', "'" => "\\'", '"' => '\\"', "\x1a" => '\\Z'])."'";
+        }, $sql);
+    }
+
     /** $params plus the param() values the query uses. */
     private static function with_registered(string $query, array $params): array
     {

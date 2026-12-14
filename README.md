@@ -73,7 +73,8 @@ $rows = $db->get_results("SELECT * FROM users WHERE 1".$condition);
   another request, fails with a `LogicException` instead of running with a wrong value.
 - A placeholder written inside quotes (`'".EzSql::param($x)."'`) throws a `LogicException`. Placeholder names
   include a random part, so text that someone typed can never match one.
-- `last_query` and the error log show the placeholders, not the values.
+- `last_query` and the error log show the placeholders, not the values. To show or check SQL with its values
+  (debug output, tests), use `EzSql::interpolate($sql)`; run the SQL itself, not that.
 
 PHP version 7.4
 
