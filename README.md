@@ -52,6 +52,28 @@ $ret  = $db->query_update_delete("UPDATE users SET name = :name WHERE id = :id",
   subclasses that override `query()` still see it. A query with `$params` does not go through `query()`.
 - A wrong number of values, or an unknown name, is an error like a SQL error (SQLSTATE HY093).
 
+### Bound values in SQL built as a string (v3.4)
+
+Code that builds SQL in pieces (conditions in helpers, sub-queries, a count query that reuses a condition) can
+bind its values with `EzSql::param()` where it used to write a quoted, escaped value. Write the placeholder it
+returns without quotes:
+
+```php
+$condition = " AND name = '".$db->escape($name)."'";                // before
+$condition = " AND name = ".EzSql::param($name);                    // after
+$condition = " AND id IN (".EzSql::param_list($ids).")";            // for IN ('a','b',...)
+$rows = $db->get_results("SELECT * FROM users WHERE 1".$condition);
+```
+
+- The value is kept until a query containing its placeholder runs, on any `EzSql` in the process, and is then
+  bound. MySQL receives exactly what the quoted, escaped value sent: values are sent as strings (`null` and
+  `false` as `''`, `true` as `'1'`), and an empty `param_list()` is one `''`.
+- The same SQL can run more than once. The process keeps the latest 20,000 values; SQL kept longer than that,
+  or built in another request, fails with a `LogicException` instead of running with a wrong value.
+- A placeholder written inside quotes (`'".EzSql::param($x)."'`) throws a `LogicException`. Placeholder names
+  include a random part, so text that someone typed can never match one.
+- `last_query` and the error log show the placeholders, not the values.
+
 PHP version 7.4
 
 @category    library\

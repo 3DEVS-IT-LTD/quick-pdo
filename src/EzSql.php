@@ -22,6 +22,8 @@ use Throwable;
  *   query_insert_replace() and query_update_delete() take an optional trailing
  *   $params, e.g. get_row($sql, params: ['id' => $id]); placeholders are parsed
  *   only when $params is given;
+ * - SQL built as a string can bind its values with EzSql::param($value) in place
+ *   of a quoted escape(): "WHERE id = ".EzSql::param($id);
  * - SQL errors throw \mysqli_sql_exception with the server's code and message
  *   when mysqli reports errors strictly (the PHP 8.1+ default), and return
  *   false and fill last_error / captured_errors otherwise.
@@ -76,6 +78,14 @@ class EzSql
     public $last_result = [];
     public $insert_id = null;
     public $debug_echo_is_on = true;
+
+    /** Values registered by param(), by placeholder name, for every EzSql in the process. */
+    private static array $registered = [];
+    private static int $registered_seq = 0;
+    /** Random per process, so text that someone typed never matches a placeholder. */
+    private static string $registered_prefix = '';
+    /** param() keeps at most this many values; the oldest half is dropped past it. */
+    const REGISTERED_LIMIT = 20000;
 
     /** ezSQL's disk cache settings. Kept so code that sets them still works; there is no disk cache. */
     public $cache_dir = false;
@@ -287,6 +297,7 @@ class EzSql
         $query = trim((string)$query);
         $this->func_call = "\$db->query(\"$query\")";
         $this->last_query = $query;
+        $params = self::with_registered($query, $params);
 
         if ($this->should_record_queries()) {
             $source = [];
@@ -379,6 +390,68 @@ class EzSql
             $type = $value === null ? PDO::PARAM_NULL : (is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
             $statement->bindValue($positional ? $key + 1 : ':'.ltrim((string)$key, ':'), $value, $type);
         }
+    }
+
+    /**
+     * A bound value for SQL that is built as a string. Returns a placeholder (":ezp12") to write
+     * where the code had a quoted, escaped value, without the quotes:
+     *
+     *     "WHERE name = '".$db->escape($name)."'"   becomes   "WHERE name = ".EzSql::param($name)
+     *
+     * The value is kept until a query containing the placeholder runs, on any EzSql; it is then
+     * bound and sent as a quoted string, so MySQL receives exactly what the escaped literal sent.
+     * The value is used as PHP turns it into a string: null and false give '', true gives '1'.
+     * The SQL keeps working when it is built in one place and run in another (helpers, sub-queries,
+     * a count query that reuses a condition), as long as it runs in the same PHP process.
+     */
+    public static function param($value): string
+    {
+        if (is_array($value)) {
+            // What "'".$array."'" gave.
+            trigger_error('Array to string conversion', E_USER_WARNING);
+            $value = 'Array';
+        }
+        if (self::$registered_prefix === '') self::$registered_prefix = 'ezp'.bin2hex(random_bytes(4)).'_';
+        $name = self::$registered_prefix.(++self::$registered_seq);
+        self::$registered[$name] = (string)$value;
+        if (count(self::$registered) > self::REGISTERED_LIMIT) {
+            self::$registered = array_slice(self::$registered, -intdiv(self::REGISTERED_LIMIT, 2), null, true);
+        }
+        return ':'.$name;
+    }
+
+    /**
+     * Placeholders for an IN (...) list, joined with commas: "IN ('".implode("','", $values)."')"
+     * becomes "IN (".EzSql::param_list($values).")". An empty list gives one '' value, as before.
+     */
+    public static function param_list(iterable $values): string
+    {
+        $placeholders = [];
+        foreach ($values as $value) $placeholders[] = self::param($value);
+        return $placeholders ? implode(',', $placeholders) : self::param('');
+    }
+
+    /** $params plus the param() values the query uses. */
+    private static function with_registered(string $query, array $params): array
+    {
+        $prefix = ':'.self::$registered_prefix;
+        if (!self::$registered || strpos($query, $prefix) === false) return $params;
+        // Quoted text and comments are matched first, so a placeholder inside them is seen as a mistake.
+        preg_match_all('/(\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*"|`[^`]*`|--[^\n]*|\/\*.*?\*\/)|'.preg_quote($prefix, '/').'(\d+)\b/s', $query, $matches, PREG_SET_ORDER);
+        foreach ($matches as $match) {
+            if (($match[2] ?? '') === '') {
+                if (strpos($match[1], $prefix) !== false) {
+                    throw new \LogicException('A placeholder from EzSql::param() is inside quotes or a comment: write it without quotes.');
+                }
+                continue;
+            }
+            $name = self::$registered_prefix.$match[2];
+            if (!array_key_exists($name, self::$registered)) {
+                throw new \LogicException("The value for :{$name} is no longer kept: run SQL built with EzSql::param() soon after building it.");
+            }
+            $params[$name] = self::$registered[$name];
+        }
+        return $params;
     }
 
     private static function params_without_query(): InvalidArgumentException

@@ -483,6 +483,68 @@ class EzSqlTest extends TestCase
         self::assertSame(['error' => [], 'success' => 1], $this->db->query_update_delete('DELETE FROM ezsql_rows WHERE code = ?', ["a'1"]));
     }
 
+    public function testParamPlaceholdersInStringBuiltSql(): void
+    {
+        $tricky = "O'Brien\\ \"; DROP TABLE ezsql_rows; -- ?";
+        self::assertSame($tricky, $this->db->get_var('SELECT '.EzSql::param($tricky)));
+        self::assertMatchesRegularExpression('/^SELECT :ezp[0-9a-f]{8}_\d+$/', $this->db->last_query, 'last_query keeps the placeholder');
+        self::assertSame('x', $this->db->get_var('SELECT s FROM ezsql_types WHERE id = '.EzSql::param(1)));
+        self::assertSame('0', $this->db->get_var("SELECT '05' = ".EzSql::param(5)), 'a number is sent quoted, as the escaped literal was');
+        self::assertSame(['n' => '', 't' => '1', 'f' => ''], $this->db->get_row('SELECT '.EzSql::param(null).' AS n, '.EzSql::param(true).' AS t, '.EzSql::param(false).' AS f'));
+        self::assertSame(['1', '2'], $this->db->get_col('SELECT id FROM ezsql_types WHERE id IN ('.EzSql::param_list([1, '2']).') ORDER BY id'));
+        self::assertSame($this->db->get_col("SELECT id FROM ezsql_types WHERE s IN ('')"), $this->db->get_col('SELECT id FROM ezsql_types WHERE s IN ('.EzSql::param_list([]).')'), "an empty list is IN (''), as before");
+        self::assertSame(':ezp1', $this->db->get_var("SELECT ':ezp1' -- :ezp2"), 'placeholder text in a value or comment is left alone');
+
+        $condition = ' WHERE s = '.EzSql::param('x');
+        self::assertSame('1', $this->db->get_var('SELECT COUNT(*) FROM ezsql_types'.$condition));
+        self::assertSame(['id' => '1'], $this->db->get_row('SELECT id FROM ezsql_types'.$condition), 'one condition can be used by several queries');
+        $other = new EzSql(DB_USER, DB_PASSWORD, DB_DBNAME, DB_HOST.':'.DB_PORT, DB_CHARACTER_ENCODING);
+        self::assertSame('1', $other->get_var('SELECT id FROM ezsql_types'.$condition), 'and on another connection');
+        self::assertSame(['a' => 'x', 'b' => 'y'], $this->db->get_row('SELECT :a AS a, '.EzSql::param('y').' AS b', params: ['a' => 'x']), 'together with $params');
+
+        $ret = $this->db->insert_update('ezsql_rows', ['code' => 'p', 'name' => "it's"]);
+        self::assertSame(['error' => [], 'success' => true], $this->db->insert_update('ezsql_rows', ['qty' => 2], 'code = '.EzSql::param('p')));
+        self::assertSame('2', $this->db->get_var('SELECT qty FROM ezsql_rows WHERE id = '.EzSql::param($ret['success'])));
+        self::assertSame(['error' => [], 'success' => 1], $this->db->query_update_delete('DELETE FROM ezsql_rows WHERE id = '.EzSql::param($ret['success'])));
+    }
+
+    public function testParamGivesTheSameResultAsEscapedLiterals(): void
+    {
+        $samples = ['', 'plain', "O'Brien", 'a"b', "back\\slash", "nul\0byte", "ctrl-z\x1a", "line\nbreak\r", 'বাংলা', 'emoji 😀',
+            '%_', '`tick`', "'; DROP TABLE x; --", str_repeat("'\\", 50), '?', ':name', ':ezp1', '12', '-0', '1e3'];
+        foreach ($samples as $s) {
+            self::assertSame($this->db->get_var("SELECT '".$this->db->escape($s)."'"), $this->db->get_var('SELECT '.EzSql::param($s)), bin2hex($s));
+        }
+    }
+
+    public function testParamMistakesFailLoudly(): void
+    {
+        try {
+            $this->db->get_var("SELECT '".EzSql::param('x')."'");
+            self::fail('A placeholder inside quotes must not run as text');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('inside quotes', $e->getMessage());
+        }
+        self::assertSame(1, preg_match('/^:ezp[0-9a-f]{8}_\d+$/', EzSql::param('x')), 'placeholder names cannot be guessed, so typed text never matches one');
+        $first = EzSql::param('old');
+        for ($i = 0; $i < EzSql::REGISTERED_LIMIT; $i++) EzSql::param($i);
+        $this->expectException(\LogicException::class);
+        $this->db->get_var('SELECT '.$first);
+    }
+
+    public function testParamWithAnArrayBehavesLikeStringConversion(): void
+    {
+        $warning = null;
+        set_error_handler(function ($no, $str) use (&$warning) { $warning = $str; return true; });
+        try {
+            $placeholder = EzSql::param(['a']);
+        } finally {
+            restore_error_handler();
+        }
+        self::assertSame('Array to string conversion', $warning);
+        self::assertSame('Array', $this->db->get_var('SELECT '.$placeholder));
+    }
+
     public function testParamErrors(): void
     {
         try {
