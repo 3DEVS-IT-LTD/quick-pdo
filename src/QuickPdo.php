@@ -45,13 +45,8 @@ class QuickPdo
     {
         $dsn = "mysql:host=$this->dbHost;dbname=$this->dbName;charset=$this->characterEncoding;port=$this->dbPort";
 
-        $options = [
-            PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES   => false,
-        ];
         try {
-            $this->connection = new PDO($dsn, $this->dbUser, $this->dbPassword, $options);
+            $this->connection = new PDO($dsn, $this->dbUser, $this->dbPassword, $this->connectionOptions());
         } catch (PDOException $e) {
             //throw new PDOException($e->getMessage(), (int)$e->getCode());
             return false;
@@ -60,17 +55,50 @@ class QuickPdo
         return true;
     }
 
-    public function getPDO()
+    /**
+     * The PDO options the connection opens with. A subclass adds or changes flags here
+     * (array_replace(parent::connectionOptions(), [...])) before anything connects.
+     */
+    protected function connectionOptions(): array
+    {
+        return [
+            PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES   => false,
+        ];
+    }
+
+    /**
+     * The PDO that every method runs on. A subclass that opens the connection itself
+     * (EzSql connects lazily, as ezSQL did) returns its own here.
+     */
+    protected function connection(): ?PDO
     {
         return $this->connection;
     }
 
-    public function query(string $sql, array $replacers = [], int $query_return = self::QUERY_RETURN_STATEMENT) :CallReturn
+    public function getPDO()
+    {
+        return $this->connection();
+    }
+
+    /**
+     * The same as quickQuery(). The return type is not declared so that a subclass can give
+     * query() another meaning (EzSql keeps ezSQL's query()); quickQuery() never changes.
+     *
+     * @return CallReturn
+     */
+    public function query(string $sql, array $replacers = [], int $query_return = self::QUERY_RETURN_STATEMENT)
+    {
+        return $this->quickQuery($sql, $replacers, $query_return);
+    }
+
+    public function quickQuery(string $sql, array $replacers = [], int $query_return = self::QUERY_RETURN_STATEMENT): CallReturn
     {
         $ret = new CallReturn();
 
         try {
-            $statement = $this->connection->prepare($sql);
+            $statement = $this->connection()->prepare($sql);
 
             foreach($replacers as $col => $val){
                 $statement->bindValue(':'.$col, $val);
@@ -82,7 +110,7 @@ class QuickPdo
 
             switch ($query_return){
                 case self::QUERY_RETURN_INSERT_ID:
-                    $return_value = $this->connection->lastInsertId();
+                    $return_value = $this->connection()->lastInsertId();
                     break;
                 case self::QUERY_RETURN_ROW_COUNT:
                     $return_value = $statement->rowCount();
@@ -104,9 +132,10 @@ class QuickPdo
         return $ret;
     }
 
+    /** Private, so a subclass's own select() (EzSql has ezSQL's) never replaces it here. */
     private function select(string $fetch_mode, string $sql, array $replacers = [], string $class = '', bool $single = false)
     {
-        $ret = $this->query($sql, $replacers);
+        $ret = $this->quickQuery($sql, $replacers);
 
         if($ret->is_success()){
             switch ($fetch_mode){
@@ -201,7 +230,7 @@ class QuickPdo
         $cols = array_keys($data);
 
         try {
-            $statement = $this->connection->prepare('INSERT INTO '.$table.' (`'.implode('`,`', $cols).'`) VALUES (:'.implode(',:', $cols).')');
+            $statement = $this->connection()->prepare('INSERT INTO '.$table.' (`'.implode('`,`', $cols).'`) VALUES (:'.implode(',:', $cols).')');
 
             foreach($data as $col => $val){
                 $statement->bindValue(':'.$col, $val);
@@ -209,7 +238,7 @@ class QuickPdo
 
             $statement->execute();
 
-            $ret->add_success($this->connection->lastInsertId());
+            $ret->add_success($this->connection()->lastInsertId());
 
         } catch (PDOException $e){
             $ret->add_error($e->getMessage());
@@ -269,7 +298,7 @@ class QuickPdo
             (`' . implode('`,`', $columns) . '`)
             VALUES ' . implode(',', $placeholders);
 
-            $statement = $this->connection->prepare($sql);
+            $statement = $this->connection()->prepare($sql);
 
             foreach ($bindings as $placeholder => $value) {
                 $statement->bindValue($placeholder, $value);
@@ -279,7 +308,7 @@ class QuickPdo
 
             $ret->add_success([
                 'inserted_rows' => $statement->rowCount(),
-                'first_insert_id' => $this->connection->lastInsertId()
+                'first_insert_id' => $this->connection()->lastInsertId()
             ]);
 
         } catch (PDOException $e) {
@@ -310,7 +339,7 @@ class QuickPdo
         }
 
         try {
-            $statement = $this->connection->prepare($sql);
+            $statement = $this->connection()->prepare($sql);
 
             foreach($replacers as $col => $val){
                 $statement->bindValue(':'.$col, $val);
@@ -336,7 +365,7 @@ class QuickPdo
         if(strlen($condition_part)) $sql .= " WHERE ".$condition_part;
 
         try {
-            $statement = $this->connection->prepare($sql);
+            $statement = $this->connection()->prepare($sql);
 
             foreach($condition_values as $col => $val){
                 $statement->bindValue(':'.$col, $val);

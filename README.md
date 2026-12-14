@@ -76,6 +76,29 @@ $rows = $db->get_results("SELECT * FROM users WHERE 1".$condition);
 - `last_query` and the error log show the placeholders, not the values. To show or check SQL with its values
   (debug output, tests), use `EzSql::interpolate($sql)`; run the SQL itself, not that.
 
+### EzSql is a QuickPdo (v4.0)
+
+`EzSql` extends `QuickPdo`, so QuickPdo's methods work on an ezSQL connection, on the same connection and so
+inside the same transactions:
+
+```php
+$names = $db->selectKeyPair("SELECT id, name FROM users WHERE status = :status", ['status' => 'active'])->get_data();
+$db->insert('users', ['name' => $name]);                           // a CallReturn, as with QuickPdo
+$pdo = $db->getPDO();                                              // the same PDO as $db->dbh
+```
+
+- QuickPdo's methods keep QuickPdo's behaviour: they return a `CallReturn`, and an SQL error is a `CallReturn`
+  error, not an exception. They use the connection's ezSQL flags, so values come back as strings.
+- The connection opens on first use, as with ezSQL; `closeConnection()` is `disconnect()`.
+- `query()` is ezSQL's. QuickPdo's `query()` is `quickQuery()`, or `query()` given a `QUERY_RETURN_*` mode.
+- QuickPdo's connection flags come from `connectionOptions()`: a subclass adds or changes them with
+  `array_replace(parent::connectionOptions(), [...])`. EzSql turns on emulated prepares and string values and
+  turns off multi-statements this way.
+- **Upgrading from 3.x:** a subclass of `EzSql` that overrides `query()` must accept QuickPdo's three
+  parameters: `public function query($sql, $params = [], $query_return = null)`, and pass them on to
+  `parent::query()`. A subclass of `QuickPdo` that overrides `query()` no longer sees the `select*()` queries,
+  which now run through `quickQuery()`.
+
 PHP version 7.4
 
 @category    library\

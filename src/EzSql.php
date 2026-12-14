@@ -28,10 +28,18 @@ use Throwable;
  *   when mysqli reports errors strictly (the PHP 8.1+ default), and return
  *   false and fill last_error / captured_errors otherwise.
  *
+ * It is a QuickPdo: selectAssoc(), selectKeyPair(), insert(), update(), delete(),
+ * insert_multiple(), quickQuery() and getPDO() run on the same connection, so inside
+ * the same transactions. They keep QuickPdo's behaviour (a CallReturn; an SQL error
+ * is a CallReturn error, not an exception), with this connection's flags: values come
+ * back as strings. query() is ezSQL's; QuickPdo's query() is quickQuery() here.
+ *
  * Method signatures are untyped on purpose: subclasses written for ezSQL
- * override them without types.
+ * override them without types. A subclass that overrides query() must accept its
+ * three parameters, query($query, $params = [], $query_return = null), because
+ * QuickPdo declares them.
  */
-class EzSql
+class EzSql extends QuickPdo
 {
     const OBJECT = 'OBJECT';
     const ARRAY_A = 'ARRAY_A';
@@ -119,6 +127,7 @@ class EzSql
         $this->dbname = $dbname;
         list($this->dbhost, $this->dbport) = $this->get_host_port($dbhost, 3306);
         $this->encoding = $encoding;
+        parent::__construct($dbuser, $dbpassword, $dbname, $this->dbhost, $this->dbport, self::charset($encoding) ?: 'utf8mb4');
     }
 
     /** Split "host:port". Returns [host, port], using $default when no port is given. */
@@ -176,11 +185,10 @@ class EzSql
         return true;
     }
 
-    /** Opens the PDO connection. The charset is set here so PDO::quote() escapes for it, as mysqli::set_charset() did. */
-    protected function open($host, $port, $user, $password)
+    /** QuickPdo's options, with the flags that make PDO behave like mysqli under ezSQL. */
+    protected function connectionOptions(): array
     {
-        $options = [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        return array_replace(parent::connectionOptions(), [
             // Emulated prepares send SQL as text, like mysqli::query(); real prepares
             // use the binary protocol, which formats FLOAT columns differently.
             PDO::ATTR_EMULATE_PREPARES => true,
@@ -188,7 +196,29 @@ class EzSql
             PDO::ATTR_STRINGIFY_FETCHES => true,
             // mysqli::query() runs one statement only.
             PDO::MYSQL_ATTR_MULTI_STATEMENTS => false,
-        ];
+        ]);
+    }
+
+    /** The connection QuickPdo's methods run on: this one, opened on first use as ezSQL did. */
+    protected function connection(): ?PDO
+    {
+        if (!$this->dbh) {
+            $this->connect($this->dbuser, $this->dbpassword, $this->dbhost, $this->dbport);
+            $this->select($this->dbname, $this->encoding);
+        }
+        return $this->dbh;
+    }
+
+    /** QuickPdo's name for disconnect(). */
+    public function closeConnection()
+    {
+        $this->disconnect();
+    }
+
+    /** Opens the PDO connection. The charset is set here so PDO::quote() escapes for it, as mysqli::set_charset() did. */
+    protected function open($host, $port, $user, $password)
+    {
+        $options = $this->connectionOptions();
         $dsn = 'mysql:host='.$host.';port='.(int)$port;
         $charset = self::charset($this->encoding);
         if ($charset !== '') {
@@ -274,10 +304,17 @@ class EzSql
     /**
      * Run a query. Returns the number of rows for a SELECT/SHOW, the number of
      * changed rows for anything else, or false on an error that does not throw.
+     * With $params the values are bound, as in the getters.
+     *
+     * Given a QuickPdo::QUERY_RETURN_* mode it is QuickPdo's query() instead and
+     * returns a CallReturn (the same as quickQuery()).
      */
-    public function query($query)
+    public function query($query, $params = [], $query_return = null)
     {
-        return $this->run($query, false);
+        // ezSQL's query() took one argument; anything but an array in second place is still ignored.
+        $params = is_array($params) ? $params : [];
+        if ($query_return !== null) return $this->quickQuery((string)$query, $params, (int)$query_return);
+        return $this->run($query, false, $params);
     }
 
     /** Run a SELECT and keep its first column as keys and its second (or first) as values in $last_result. */

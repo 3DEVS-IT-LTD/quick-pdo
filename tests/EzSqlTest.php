@@ -4,12 +4,15 @@ namespace ThreeDevs\QuickPdoIntegrationTests;
 
 use mysqli;
 use mysqli_sql_exception;
+use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use stdClass;
+use ThreeDevs\CallReturn\CallReturn;
 use ThreeDevs\QuickPdo\EzSql;
+use ThreeDevs\QuickPdo\QuickPdo;
 
 /**
  * EzSql must behave like ezSQL_mysqli on native mysqli. Where native mysqli is
@@ -424,12 +427,13 @@ class EzSqlTest extends TestCase
 
     public function testSubclassesWrittenForEzsqlCanOverrideQuery(): void
     {
+        // QuickPdo declares query()'s three parameters, so an override accepts them too.
         $db = new class(DB_USER, DB_PASSWORD, DB_DBNAME, DB_HOST.':'.DB_PORT, DB_CHARACTER_ENCODING) extends EzSql {
             public array $seen = [];
-            public function query($sql)
+            public function query($sql, $params = [], $query_return = null)
             {
                 $this->seen[] = $sql;
-                return parent::query($sql);
+                return parent::query($sql, $params, $query_return);
             }
         };
         self::assertSame('2', $db->get_var('SELECT 2'));
@@ -617,5 +621,61 @@ class EzSqlTest extends TestCase
         self::assertSame(['db.example', 3307], $this->db->get_host_port('db.example:3307'));
         self::assertSame(['db.example', 3306], $this->db->get_host_port('db.example', 3306));
         self::assertSame('NOW()', $this->db->sysdate());
+    }
+
+    public function testIsAQuickPdoOnTheSameConnectionAndTransaction(): void
+    {
+        self::assertInstanceOf(QuickPdo::class, $this->db);
+        self::assertSame($this->db->dbh, $this->db->getPDO());
+
+        $this->db->query('START TRANSACTION');
+        self::assertTrue($this->db->insert('ezsql_rows', ['code' => 'qp', 'qty' => 7])->is_success());
+        self::assertSame('7', $this->db->get_var("SELECT qty FROM ezsql_rows WHERE code = 'qp'"), 'an ezSQL getter sees the QuickPdo insert');
+        self::assertSame([], self::nativeRows("SELECT code FROM ezsql_rows WHERE code = 'qp'"), 'not committed yet: one transaction');
+        self::assertSame(1, $this->db->update('ezsql_rows', ['qty' => 8], 'code = :c', ['c' => 'qp'])->get_data());
+        self::assertSame(['qty' => '8'], $this->db->selectAssoc("SELECT qty FROM ezsql_rows WHERE code = 'qp'", [], true)->get_data());
+        $this->db->query('ROLLBACK');
+        self::assertNull($this->db->get_var("SELECT qty FROM ezsql_rows WHERE code = 'qp'"), 'the rollback undid the QuickPdo writes too');
+    }
+
+    public function testQuickPdoMethodsGetThisConnectionsFlags(): void
+    {
+        $sql = 'SELECT id, i, f, d, dec2, s, dt FROM ezsql_types ORDER BY id';
+        self::assertSame(self::nativeRows($sql), $this->db->selectAssoc($sql)->get_data(), 'every value as mysqli returns it: strings, NULL stays null');
+        self::assertSame([1 => '1', 2 => '-5'], $this->db->selectKeyPair('SELECT id, i FROM ezsql_types WHERE id IN (:a, :b) ORDER BY id', ['a' => 1, 'b' => 2])->get_data());
+        self::assertTrue((bool)$this->db->getPDO()->getAttribute(PDO::ATTR_EMULATE_PREPARES));
+        self::assertTrue($this->db->selectAssoc('SELECT 1; SELECT 2')->is_error(), 'one statement per query, as mysqli::query()');
+    }
+
+    public function testQuickPdoErrorsStayCallReturnErrorsWhileEzsqlMethodsThrow(): void
+    {
+        $ret = $this->db->selectAssoc('SELECT * FROM ezsql_no_such_table');
+        self::assertTrue($ret->is_error());
+        self::assertStringContainsString("doesn't exist", implode(' ', $ret->get_error_message()));
+        $this->expectException(mysqli_sql_exception::class);
+        $this->db->get_results('SELECT * FROM ezsql_no_such_table');
+    }
+
+    public function testQueryIsEzsqlsAndQuickQueryIsQuickPdos(): void
+    {
+        self::assertSame(2, $this->db->query('SELECT id FROM ezsql_types WHERE id IN (1, 2)'));
+        self::assertSame(1, $this->db->query('SELECT id FROM ezsql_types WHERE id = ?', [2]), 'an array in second place is bound');
+        self::assertSame(3, $this->db->query('SELECT id FROM ezsql_types WHERE id <= 3', 'not an array'), 'anything else in second place is ignored, as ezSQL did');
+        $ret = $this->db->query('SELECT s FROM ezsql_types WHERE id = :id', ['id' => 1], QuickPdo::QUERY_RETURN_DATA);
+        self::assertInstanceOf(CallReturn::class, $ret, 'with a QUERY_RETURN_* mode it is QuickPdo\'s query()');
+        self::assertSame([['s' => 'x']], $ret->get_data());
+        self::assertSame([['s' => 'x']], $this->db->quickQuery('SELECT s FROM ezsql_types WHERE id = :id', ['id' => 1], QuickPdo::QUERY_RETURN_DATA)->get_data());
+    }
+
+    public function testQuickPdoMethodsConnectLazilyLikeEzsql(): void
+    {
+        $db = new EzSql(DB_USER, DB_PASSWORD, DB_DBNAME, DB_HOST.':'.DB_PORT, DB_CHARACTER_ENCODING);
+        self::assertNull($db->dbh);
+        self::assertSame(['x'], $db->selectColumn('SELECT s FROM ezsql_types WHERE id = 1')->get_data());
+        self::assertInstanceOf(PDO::class, $db->dbh);
+        self::assertSame($db->dbh, $db->getPDO());
+        $db->closeConnection();
+        self::assertNull($db->dbh, 'closeConnection() is disconnect()');
+        self::assertSame('x', $db->get_var('SELECT s FROM ezsql_types WHERE id = 1'), 'the next query reconnects');
     }
 }

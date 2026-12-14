@@ -348,6 +348,32 @@ class QuickPdoIntegrationTest extends TestCase
         }
     }
 
+    public function testASubclassCanChangeTheConnectionFlags()
+    {
+        $db = new class(DB_USER, DB_PASSWORD, DB_DBNAME, DB_HOST, DB_PORT, DB_CHARACTER_ENCODING) extends QuickPdo {
+            protected function connectionOptions(): array
+            {
+                return array_replace(parent::connectionOptions(), [PDO::ATTR_STRINGIFY_FETCHES => true]);
+            }
+        };
+        self::assertTrue($db->connect());
+        self::assertSame([['n' => '1']], $db->selectAssoc('SELECT 1 AS n')->get_data());
+
+        $plain = new QuickPdo(DB_USER, DB_PASSWORD, DB_DBNAME, DB_HOST, DB_PORT, DB_CHARACTER_ENCODING);
+        self::assertTrue($plain->connect());
+        self::assertSame([['n' => 1]], $plain->selectAssoc('SELECT 1 AS n')->get_data(), 'QuickPdo itself keeps native types');
+    }
+
+    public function testQueryIsQuickQuery()
+    {
+        $db = new QuickPdo(DB_USER, DB_PASSWORD, DB_DBNAME, DB_HOST, DB_PORT, DB_CHARACTER_ENCODING);
+        self::assertTrue($db->connect());
+        $ret = $db->query('SELECT 1 AS n', [], QuickPdo::QUERY_RETURN_DATA);
+        self::assertSame([['n' => 1]], $ret->get_data());
+        self::assertSame($ret->get_data(), $db->quickQuery('SELECT 1 AS n', [], QuickPdo::QUERY_RETURN_DATA)->get_data());
+        self::assertTrue($db->query('SELECT * FROM quick_pdo_no_such_table')->is_error(), 'errors are still CallReturn errors');
+    }
+
     public static function tearDownAfterClass(): void
     {
         self::$connection->closeConnection();
