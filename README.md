@@ -30,6 +30,28 @@ As with ezSQL on mysqli: values come back as strings, SQL is sent as written, an
 to get ezSQL's quiet mode (methods return `false` and record `last_error`). To keep the old class name, alias or
 extend it: `class ezSQL_mysqli extends \ThreeDevs\QuickPdo\EzSql {}`.
 
+### Bound parameters (v3.3)
+
+For new and changed code, pass values as `$params` instead of escaping them into the SQL. `get_var`, `get_row`,
+`get_col`, `get_results`, `get_pluck`, `query_insert_replace` and `query_update_delete` take it as their last
+argument; use a named argument so the earlier ones keep their defaults:
+
+```php
+$row  = $db->get_row("SELECT * FROM users WHERE email = :email", params: ['email' => $email]);
+$rows = $db->get_results("SELECT * FROM users WHERE status = ? ORDER BY id LIMIT ?", 'id', params: [$status, 20]);
+$ret  = $db->query_update_delete("UPDATE users SET name = :name WHERE id = :id", ['name' => $name, 'id' => (int)$id]);
+```
+
+- Named (`:name`, keys with or without the colon) or positional (`?`, a list). Not both in one query.
+- An `int` is sent unquoted, so `LIMIT ?` needs an int: cast values that come from a request. A `bool` is sent as
+  1 or 0, `null` as NULL, anything else as a quoted string. Arrays are refused: build `IN (?, ?, ...)` yourself.
+- Values are quoted by PDO for the connection's charset, as `escape()` does, and the query still runs as one
+  text statement, so results are exactly what the escaped version returns.
+- `last_query` and the error log keep the SQL with its placeholders, not the values.
+- Without `$params` nothing changes: placeholders are not parsed and the query goes through `query()`, so
+  subclasses that override `query()` still see it. A query with `$params` does not go through `query()`.
+- A wrong number of values, or an unknown name, is an error like a SQL error (SQLSTATE HY093).
+
 PHP version 7.4
 
 @category    library\

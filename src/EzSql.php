@@ -2,6 +2,7 @@
 
 namespace ThreeDevs\QuickPdo;
 
+use InvalidArgumentException;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -17,6 +18,10 @@ use Throwable;
  * - every value is fetched as a string (NULL stays null), as mysqli returns it;
  * - SQL is sent exactly as given (emulated prepares, no placeholder parsing);
  * - escape() gives the same bytes as mysqli::real_escape_string();
+ * - new code can bind values instead of escaping them: the getters,
+ *   query_insert_replace() and query_update_delete() take an optional trailing
+ *   $params, e.g. get_row($sql, params: ['id' => $id]); placeholders are parsed
+ *   only when $params is given;
  * - SQL errors throw \mysqli_sql_exception with the server's code and message
  *   when mysqli reports errors strictly (the PHP 8.1+ default), and return
  *   false and fill last_error / captured_errors otherwise.
@@ -271,7 +276,12 @@ class EzSql
         return $this->run($query, true);
     }
 
-    private function run($query, bool $pluck)
+    /**
+     * With $params the query runs as a prepared statement, without going through
+     * query(). Without them nothing changes: callers use query(), so subclasses that
+     * override it still see every query, and the recorded call stack stays the same.
+     */
+    private function run($query, bool $pluck, array $params = [])
     {
         $this->flush();
         $query = trim((string)$query);
@@ -297,8 +307,16 @@ class EzSql
         }
 
         try {
-            // An empty query throws ValueError, as mysqli::query('') does.
-            $statement = @$this->dbh->query($query);
+            if ($params) {
+                // Emulated prepares: PDO writes the values into the SQL (strings quoted as
+                // escape() would) and sends it as one text query, the same way query() does.
+                $statement = $this->dbh->prepare($query);
+                self::bind($statement, $params);
+                @$statement->execute();
+            } else {
+                // An empty query throws ValueError, as mysqli::query('') does.
+                $statement = @$this->dbh->query($query);
+            }
         } catch (PDOException $e) {
             if ($this->throws()) throw $this->convert($e);
             $error = self::parts($e)[2];
@@ -345,6 +363,29 @@ class EzSql
         return $return_val;
     }
 
+    /**
+     * Binds by name (['id' => 1] or [':id' => 1]) or, for a list, by position (? placeholders).
+     * An int is sent unquoted (so LIMIT ? works), a bool as 1 or 0, null as NULL, anything else as a quoted string.
+     */
+    private static function bind(PDOStatement $statement, array $params): void
+    {
+        $positional = array_keys($params) === range(0, count($params) - 1);
+        foreach ($params as $key => $value) {
+            if (is_bool($value)) $value = (int)$value;
+            if (is_object($value) && method_exists($value, '__toString')) $value = (string)$value;
+            if ($value !== null && !is_scalar($value)) {
+                throw new InvalidArgumentException("Parameter {$key} must be a string, number, bool or null, not ".get_debug_type($value).'.');
+            }
+            $type = $value === null ? PDO::PARAM_NULL : (is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
+            $statement->bindValue($positional ? $key + 1 : ':'.ltrim((string)$key, ':'), $value, $type);
+        }
+    }
+
+    private static function params_without_query(): InvalidArgumentException
+    {
+        return new InvalidArgumentException('$params needs the $query it belongs to; without a query the getter reads the last result.');
+    }
+
     private static function column_info(PDOStatement $statement, int $columns): array
     {
         $info = [];
@@ -361,9 +402,9 @@ class EzSql
         return $info;
     }
 
-    public function query_insert_replace(string $sql)
+    public function query_insert_replace(string $sql, array $params = [])
     {
-        $query = $this->query($sql);
+        $query = $params ? $this->run($sql, false, $params) : $this->query($sql);
 
         $ret = ['error' => [], 'success' => 0];
         if ($query) $ret['success'] = $this->insert_id;
@@ -375,9 +416,9 @@ class EzSql
         return $ret;
     }
 
-    public function query_update_delete(string $sql)
+    public function query_update_delete(string $sql, array $params = [])
     {
-        $query = $this->query($sql);
+        $query = $params ? $this->run($sql, false, $params) : $this->query($sql);
 
         $ret = ['error' => [], 'success' => 0];
         if ($query) $ret['success'] = $this->rows_affected;
@@ -420,12 +461,14 @@ class EzSql
     }
 
     /** One value. Without a query it reads the last result. An empty string comes back as null. */
-    public function get_var($query = null, $x = 0, $y = 0)
+    public function get_var($query = null, $x = 0, $y = 0, array $params = [])
     {
         $this->func_call = "\$db->get_var(\"$query\",$x,$y)";
 
         if ($query) {
-            $this->query($query);
+            $params ? $this->run($query, false, $params) : $this->query($query);
+        } elseif ($params) {
+            throw self::params_without_query();
         }
 
         if (isset($this->last_result[$y]) && $this->last_result[$y]) {
@@ -435,13 +478,15 @@ class EzSql
         return (isset($values[$x]) && $values[$x] !== '') ? $values[$x] : null;
     }
 
-    public function get_row($query = null, $output = null, $y = 0)
+    public function get_row($query = null, $output = null, $y = 0, array $params = [])
     {
         $output = $output ?? $this->default_return;
         $this->func_call = "\$db->get_row(\"$query\",$output,$y)";
 
         if ($query) {
-            $this->query($query);
+            $params ? $this->run($query, false, $params) : $this->query($query);
+        } elseif ($params) {
+            throw self::params_without_query();
         }
 
         if ($output == self::OBJECT) {
@@ -457,12 +502,14 @@ class EzSql
     }
 
     /** One column of the last result (or of $query) as a list. */
-    public function get_col($query = null, $x = 0)
+    public function get_col($query = null, $x = 0, array $params = [])
     {
         $new_array = [];
 
         if ($query) {
-            $this->query($query);
+            $params ? $this->run($query, false, $params) : $this->query($query);
+        } elseif ($params) {
+            throw self::params_without_query();
         }
 
         $j = is_array($this->last_result) ? count($this->last_result) : 0;
@@ -525,13 +572,15 @@ class EzSql
     }
 
     /** All rows. With $index_with, rows are keyed by that column (a later duplicate replaces an earlier one). */
-    public function get_results($query = null, $index_with = null, $output = null)
+    public function get_results($query = null, $index_with = null, $output = null, array $params = [])
     {
         $output = $output ?? $this->default_return;
         $this->func_call = "\$db->get_results(\"$query\", $output)";
 
         if ($query) {
-            $this->query($query);
+            $params ? $this->run($query, false, $params) : $this->query($query);
+        } elseif ($params) {
+            throw self::params_without_query();
         }
 
         if ($output == self::OBJECT) {
@@ -552,9 +601,9 @@ class EzSql
         return null;
     }
 
-    public function get_pluck($query)
+    public function get_pluck($query, array $params = [])
     {
-        $this->query_pluck($query);
+        $params ? $this->run($query, true, $params) : $this->query_pluck($query);
         return $this->last_result;
     }
 
@@ -743,7 +792,8 @@ class EzSql
         if (preg_match('/^SQLSTATE\[(\w+)\]\s*\[(\d+)\]\s*(.*)$/s', $e->getMessage(), $m)) {
             return [$m[1], (int)$m[2], $m[3]];
         }
-        return ['HY000', (int)$e->getCode(), $e->getMessage()];
+        // PDO's own errors, e.g. HY093 for a missing or unknown parameter.
+        return [is_array($info) && !empty($info[0]) ? (string)$info[0] : 'HY000', (int)$e->getCode(), $e->getMessage()];
     }
 
     private static function charset($encoding): string

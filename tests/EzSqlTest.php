@@ -434,7 +434,91 @@ class EzSqlTest extends TestCase
         };
         self::assertSame('2', $db->get_var('SELECT 2'));
         $db->insert_update('ezsql_rows', ['code' => 's']);
-        self::assertSame(['SELECT 2', "INSERT INTO ezsql_rows(`code`) VALUES('s')"], $db->seen);
+        self::assertSame('3', $db->get_var('SELECT ?', params: [3]));
+        self::assertSame('4', $db->get_var('SELECT 4', params: []));
+        self::assertSame(['SELECT 2', "INSERT INTO ezsql_rows(`code`) VALUES('s')", 'SELECT 4'], $db->seen, 'a query with params does not go through query()');
+    }
+
+    public function testParamsBindByNameOrPosition(): void
+    {
+        $tricky = "O'Brien\\ \"; DROP TABLE ezsql_rows; -- ? :x";
+        self::assertSame(['a' => $tricky, 'b' => '5', 'n' => null], $this->db->get_row('SELECT :a AS a, :b AS b, :n AS n', params: ['a' => $tricky, ':b' => 5, 'n' => null]));
+        self::assertSame(['x', null], $this->db->get_row('SELECT ? AS a, ? AS b', EzSql::ARRAY_N, params: ['x', null]));
+        self::assertSame('SELECT ? AS a, ? AS b', $this->db->last_query, 'last_query keeps the placeholders, not the values');
+        self::assertSame('x', $this->db->get_var('SELECT s FROM ezsql_types WHERE id = :id', params: ['id' => 1]));
+        self::assertSame(['1', '2'], $this->db->get_col('SELECT id FROM ezsql_types WHERE id IN (?, ?) ORDER BY id', params: [1, '2']));
+        self::assertSame(['x' => ['id' => '1', 's' => 'x']], $this->db->get_results('SELECT id, s FROM ezsql_types WHERE s = ?', 's', params: ['x']));
+        self::assertEquals([(object)['id' => '2']], $this->db->get_results('SELECT id FROM ezsql_types WHERE id = ?', null, EzSql::OBJECT, [2]));
+        self::assertSame(['k' => 'v'], $this->db->get_pluck('SELECT ? AS a, ? AS b', params: ['k', 'v']));
+        self::assertSame(['q' => '?', 'c' => ':x', 'v' => 'v'], $this->db->get_row("SELECT '?' AS q, ':x' AS c, ? AS v", params: ['v']), 'placeholders inside quotes are text');
+        self::assertSame('?', $this->db->get_var("SELECT '?'", params: []), 'empty params: SQL is sent as written');
+        self::assertSame('0', $this->db->get_var('SELECT COUNT(*) FROM ezsql_types WHERE s = ?', params: ["x' OR '1'='1"]), 'a value is never read as SQL');
+    }
+
+    public function testParamsGiveTheSameResultAsEscapedValues(): void
+    {
+        $samples = ['', 'plain', "O'Brien", 'a"b', "back\\slash", "nul\0byte", "ctrl-z\x1a", "line\nbreak\r", 'বাংলা', 'emoji 😀',
+            '%_', '`tick`', "'; DROP TABLE x; --", str_repeat("'\\", 50), '?', ':name', '12', '-0', '1e3'];
+        foreach ($samples as $s) {
+            self::assertSame($this->db->get_var("SELECT '".$this->db->escape($s)."'"), $this->db->get_var('SELECT ?', params: [$s]), bin2hex($s));
+        }
+    }
+
+    public function testParamTypes(): void
+    {
+        self::assertSame(['2', '3'], $this->db->get_col('SELECT id FROM ezsql_types ORDER BY id LIMIT ? OFFSET ?', params: [2, 1]), 'an int is sent unquoted, so LIMIT works');
+        self::assertSame(['t' => '1', 'f' => '0', 'fl' => '1.5', 'n' => '1'], $this->db->get_row('SELECT ? AS t, ? AS f, ? AS fl, ? IS NULL AS n', params: [true, false, 1.5, null]));
+        $stringable = new class { public function __toString(): string { return "it's text"; } };
+        self::assertSame("it's text", $this->db->get_var('SELECT ?', params: [$stringable]));
+    }
+
+    public function testParamsInWrites(): void
+    {
+        $ret = $this->db->query_insert_replace('INSERT INTO ezsql_rows (code, name, qty) VALUES (:code, :name, :qty)', ['code' => "a'1", 'name' => null, 'qty' => 3]);
+        self::assertSame(['error' => [], 'success' => $this->db->insert_id], $ret);
+        self::assertGreaterThan(0, $ret['success']);
+        self::assertSame(['code' => "a'1", 'name' => null, 'qty' => '3'], $this->db->get_row('SELECT code, name, qty FROM ezsql_rows WHERE id = ?', params: [$ret['success']]));
+        self::assertSame(['error' => [], 'success' => 1], $this->db->query_update_delete('UPDATE ezsql_rows SET qty = ? WHERE code = ?', [4, "a'1"]));
+        self::assertSame(['error' => [], 'success' => 0], $this->db->query_update_delete('UPDATE ezsql_rows SET qty = ? WHERE code = ?', [4, "a'1"]), 'changed rows, as without params');
+        self::assertSame(['error' => [], 'success' => 1], $this->db->query_update_delete('DELETE FROM ezsql_rows WHERE code = ?', ["a'1"]));
+    }
+
+    public function testParamErrors(): void
+    {
+        try {
+            $this->db->get_var('SELECT * FROM ezsql_missing WHERE id = ?', params: [1]);
+            self::fail('No exception for a missing table');
+        } catch (mysqli_sql_exception $e) {
+            self::assertSame([1146, '42S02'], [$e->getCode(), $e->getSqlState()]);
+        }
+        foreach (['SELECT ?, ?' => ['a'], 'SELECT ?' => ['a', 'b'], 'SELECT :a' => ['b' => 1], 'SELECT :a, ?' => ['a' => 1, 2]] as $sql => $params) {
+            try {
+                $this->db->get_var($sql, params: $params);
+                self::fail("No exception for: {$sql}");
+            } catch (mysqli_sql_exception $e) {
+                self::assertSame('HY093', $e->getSqlState(), $sql);
+                self::assertStringContainsString('Invalid parameter number', $e->getMessage(), $sql);
+            }
+        }
+
+        $this->db->throw_errors = false;
+        $logged = self::capturingErrorLog(function () {
+            self::assertNull($this->db->get_var('SELECT :a', params: ['b' => 1]));
+            self::assertStringContainsString('parameter was not defined', $this->db->last_error);
+            $ret = $this->db->query_update_delete('UPDATE ezsql_missing SET a = ?', [1]);
+            self::assertSame(0, $ret['success']);
+            self::assertStringContainsString("ezsql_missing' doesn't exist", end($ret['error']));
+        });
+        self::assertSame(2, substr_count($logged, '[database-error]'));
+
+        foreach (['an array value' => fn() => $this->db->get_var('SELECT ?', params: [[1, 2]]), 'params without a query' => fn() => $this->db->get_row(null, params: [1])] as $case => $call) {
+            try {
+                $call();
+                self::fail("No exception for {$case}");
+            } catch (\InvalidArgumentException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+        }
     }
 
     public function testQueryErrorLogIsReachableByReflection(): void
