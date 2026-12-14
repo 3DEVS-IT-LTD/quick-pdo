@@ -526,6 +526,8 @@ class EzSqlTest extends TestCase
             self::assertStringContainsString('inside quotes', $e->getMessage());
         }
         self::assertSame(1, preg_match('/^:ezp[0-9a-f]{8}_\d+$/', EzSql::param('x')), 'placeholder names cannot be guessed, so typed text never matches one');
+        $sqlText = 'SELECT 1 WHERE id = '.EzSql::param(5);
+        self::assertSame($sqlText, $this->db->get_var("SELECT '".$this->db->escape($sqlText)."'"), 'SQL text stored as a value is left alone');
         $first = EzSql::param('old');
         for ($i = 0; $i < EzSql::REGISTERED_LIMIT; $i++) EzSql::param($i);
         $this->expectException(\LogicException::class);

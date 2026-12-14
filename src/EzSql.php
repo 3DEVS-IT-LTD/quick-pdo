@@ -436,12 +436,13 @@ class EzSql
     {
         $prefix = ':'.self::$registered_prefix;
         if (!self::$registered || strpos($query, $prefix) === false) return $params;
-        // Quoted text and comments are matched first, so a placeholder inside them is seen as a mistake.
+        // Quoted text and comments are matched first and left alone (stored SQL text, say). A quoted
+        // value that is just a placeholder is the mistake '".EzSql::param($x)."': it would save the name.
         preg_match_all('/(\'(?:[^\'\\\\]|\\\\.)*\'|"(?:[^"\\\\]|\\\\.)*"|`[^`]*`|--[^\n]*|\/\*.*?\*\/)|'.preg_quote($prefix, '/').'(\d+)\b/s', $query, $matches, PREG_SET_ORDER);
         foreach ($matches as $match) {
             if (($match[2] ?? '') === '') {
-                if (strpos($match[1], $prefix) !== false) {
-                    throw new \LogicException('A placeholder from EzSql::param() is inside quotes or a comment: write it without quotes.');
+                if (preg_match('/^[\'"]\s*'.preg_quote($prefix, '/').'\d+\s*[\'"]$/', $match[1])) {
+                    throw new \LogicException('A placeholder from EzSql::param() is inside quotes: write it without quotes.');
                 }
                 continue;
             }
