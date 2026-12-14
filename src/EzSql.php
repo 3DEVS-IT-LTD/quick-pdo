@@ -84,8 +84,8 @@ class EzSql
     private static int $registered_seq = 0;
     /** Random per process, so text that someone typed never matches a placeholder. */
     private static string $registered_prefix = '';
-    /** param() keeps at most this many values; the oldest half is dropped past it. */
-    const REGISTERED_LIMIT = 20000;
+    /** param() keeps at most this many values; past it, the half least recently created or used is dropped. */
+    const REGISTERED_LIMIT = 100000;
 
     /** ezSQL's disk cache settings. Kept so code that sets them still works; there is no disk cache. */
     public $cache_dir = false;
@@ -451,6 +451,9 @@ class EzSql
                 throw new \LogicException("The value for :{$name} is no longer kept: run SQL built with EzSql::param() soon after building it.");
             }
             $params[$name] = self::$registered[$name];
+            // most recently used last, so values that SQL keeps reusing (a long job's conditions) stay
+            unset(self::$registered[$name]);
+            self::$registered[$name] = $params[$name];
         }
         return $params;
     }

@@ -68,8 +68,9 @@ $rows = $db->get_results("SELECT * FROM users WHERE 1".$condition);
 - The value is kept until a query containing its placeholder runs, on any `EzSql` in the process, and is then
   bound. MySQL receives exactly what the quoted, escaped value sent: values are sent as strings (`null` and
   `false` as `''`, `true` as `'1'`), and an empty `param_list()` is one `''`.
-- The same SQL can run more than once. The process keeps the latest 20,000 values; SQL kept longer than that,
-  or built in another request, fails with a `LogicException` instead of running with a wrong value.
+- The same SQL can run more than once. The process keeps up to 100,000 values, dropping those least recently
+  created or used, so a long job can reuse its conditions. SQL whose values were dropped, or that was built in
+  another request, fails with a `LogicException` instead of running with a wrong value.
 - A placeholder written inside quotes (`'".EzSql::param($x)."'`) throws a `LogicException`. Placeholder names
   include a random part, so text that someone typed can never match one.
 - `last_query` and the error log show the placeholders, not the values.

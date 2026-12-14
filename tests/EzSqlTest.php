@@ -529,7 +529,12 @@ class EzSqlTest extends TestCase
         $sqlText = 'SELECT 1 WHERE id = '.EzSql::param(5);
         self::assertSame($sqlText, $this->db->get_var("SELECT '".$this->db->escape($sqlText)."'"), 'SQL text stored as a value is left alone');
         $first = EzSql::param('old');
-        for ($i = 0; $i < EzSql::REGISTERED_LIMIT; $i++) EzSql::param($i);
+        $reused = EzSql::param('reused');
+        for ($i = 0; $i < EzSql::REGISTERED_LIMIT; $i++) {
+            EzSql::param($i);
+            if ($i % 10000 === 0) self::assertSame('reused', $this->db->get_var('SELECT '.$reused));
+        }
+        self::assertSame('reused', $this->db->get_var('SELECT '.$reused), 'a value that queries keep using is kept');
         $this->expectException(\LogicException::class);
         $this->db->get_var('SELECT '.$first);
     }
