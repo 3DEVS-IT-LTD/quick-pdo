@@ -21,8 +21,7 @@
     "phpunit/phpunit": "*"
   },
   "suggest": {
-    "ext-pdo_mysql": "Needed to connect to MySQL or MariaDB",
-    "ext-mysqli": "Lets EzSql throw mysqli_sql_exception and follow mysqli's report mode, as ezSQL did"
+    "ext-pdo_mysql": "Needed to connect to MySQL or MariaDB"
   },
   "autoload": {
     "psr-4": {

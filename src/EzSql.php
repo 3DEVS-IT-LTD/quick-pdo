@@ -6,9 +6,7 @@ use InvalidArgumentException;
 use PDO;
 use PDOException;
 use PDOStatement;
-use ReflectionProperty;
 use stdClass;
-use Throwable;
 
 /**
  * A drop-in replacement for ezSQL_mysqli (ezSQL 2.17) that runs on PDO.
@@ -24,9 +22,9 @@ use Throwable;
  *   only when $params is given;
  * - SQL built as a string can bind its values with EzSql::param($value) in place
  *   of a quoted escape(): "WHERE id = ".EzSql::param($id);
- * - SQL errors throw \mysqli_sql_exception with the server's code and message
- *   when mysqli reports errors strictly (the PHP 8.1+ default), and return
- *   false and fill last_error / captured_errors otherwise.
+ * - SQL errors throw a QueryException with the server's error number and message
+ *   (ezSQL on PHP 8.1+ threw mysqli_sql_exception with the same code and message);
+ *   with $throw_errors = false they return false and fill last_error / captured_errors.
  *
  * It is a QuickPdo: selectAssoc(), selectKeyPair(), insert(), update(), delete(),
  * insert_multiple(), quickQuery() and getPDO() run on the same connection, so inside
@@ -56,11 +54,8 @@ class EzSql extends QuickPdo
     /** Row shape returned by get_row() and get_results() when no $output is passed. */
     public $default_return = self::ARRAY_A;
 
-    /**
-     * true: SQL errors throw. false: they return false and are recorded.
-     * null: follow mysqli's report mode (throw when MYSQLI_REPORT_STRICT is set), as ezSQL did.
-     */
-    public $throw_errors = null;
+    /** true: SQL errors throw a QueryException. false: they return false and are recorded, as ezSQL did with mysqli's reporting off. */
+    public $throw_errors = true;
 
     /** Keep every query and its call stack in $all_queries. */
     public $record_queries = false;
@@ -896,19 +891,14 @@ class EzSql extends QuickPdo
 
     private function throws(): bool
     {
-        if ($this->throw_errors !== null) return (bool)$this->throw_errors;
-        if (!class_exists(\mysqli_driver::class, false)) return true;
-        return (bool)((new \mysqli_driver())->report_mode & MYSQLI_REPORT_STRICT);
+        return (bool)$this->throw_errors;
     }
 
-    /** The exception native mysqli would have thrown: same class, code, message and SQLSTATE. */
-    private function convert(PDOException $e): Throwable
+    /** The server's code, message and SQLSTATE, as native mysqli reported them. */
+    private function convert(PDOException $e): QueryException
     {
-        if (!class_exists(\mysqli_sql_exception::class, false)) return $e;
         list($sqlstate, $code, $message) = self::parts($e);
-        $converted = new \mysqli_sql_exception($message, $code, $e);
-        (new ReflectionProperty($converted, 'sqlstate'))->setValue($converted, $sqlstate);
-        return $converted;
+        return new QueryException($message, $code, $sqlstate, $e);
     }
 
     /** [SQLSTATE, driver error code, driver message] of a PDOException. */

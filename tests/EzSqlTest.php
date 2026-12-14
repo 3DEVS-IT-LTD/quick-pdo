@@ -12,6 +12,7 @@ use ReflectionMethod;
 use stdClass;
 use ThreeDevs\CallReturn\CallReturn;
 use ThreeDevs\QuickPdo\EzSql;
+use ThreeDevs\QuickPdo\QueryException;
 use ThreeDevs\QuickPdo\QuickPdo;
 
 /**
@@ -314,8 +315,10 @@ class EzSqlTest extends TestCase
             try {
                 $this->db->query($sql);
                 self::fail("No exception for: {$sql}");
-            } catch (mysqli_sql_exception $e) {
+            } catch (QueryException $e) {
                 self::assertSame($native, [$e->getCode(), $e->getMessage(), $e->getSqlState()], $sql);
+                self::assertInstanceOf(\PDOException::class, $e, 'a QueryException is a PDOException');
+                self::assertSame([$e->getSqlState(), $e->getCode(), $e->getMessage()], $e->errorInfo);
                 self::assertInstanceOf(\PDOException::class, $e->getPrevious());
             }
         }
@@ -331,10 +334,9 @@ class EzSqlTest extends TestCase
 
     public function testSilentModeReturnsFalseAndRecordsTheError(): void
     {
-        $previous = (new \mysqli_driver())->report_mode;
         $log = tempnam(sys_get_temp_dir(), 'ezsql-log-');
         $previousLog = ini_set('error_log', $log);
-        mysqli_report(MYSQLI_REPORT_OFF);
+        $this->db->throw_errors = false;
         try {
             self::assertFalse($this->db->query('SELECT * FROM ezsql_missing'));
             self::assertSame("Table '".DB_DBNAME.".ezsql_missing' doesn't exist", $this->db->last_error);
@@ -351,16 +353,16 @@ class EzSqlTest extends TestCase
             self::assertStringContainsString('operation=INSERT', $contents);
             self::assertStringNotContainsString('ezsql_rows(`code`)', $contents, 'the query stays out of the log');
         } finally {
-            mysqli_report($previous);
             ini_set('error_log', (string)$previousLog);
             @unlink($log);
         }
-        $this->db->throw_errors = false;
-        self::capturingErrorLog(fn() => self::assertFalse($this->db->query('SELECT * FROM ezsql_missing'), 'throw_errors overrides the report mode'));
+        // Errors throw by default, whatever mysqli's report mode is.
+        self::assertTrue((new EzSql())->throw_errors);
         $this->db->throw_errors = true;
+        $previous = (new \mysqli_driver())->report_mode;
         mysqli_report(MYSQLI_REPORT_OFF);
         try {
-            $this->expectException(mysqli_sql_exception::class);
+            $this->expectException(QueryException::class);
             $this->db->query('SELECT * FROM ezsql_missing');
         } finally {
             mysqli_report($previous);
@@ -375,7 +377,7 @@ class EzSqlTest extends TestCase
         try {
             $db->connect($db->dbuser, $db->dbpassword, $db->dbhost);
             self::fail('No exception for a wrong password');
-        } catch (mysqli_sql_exception $e) {
+        } catch (QueryException $e) {
             self::assertSame($native, [$e->getCode(), $e->getMessage()]);
         }
         $db->throw_errors = false;
@@ -394,7 +396,7 @@ class EzSqlTest extends TestCase
         try {
             $this->db->select('ezsql_no_such_database', '');
             self::fail('No exception for an unknown database');
-        } catch (mysqli_sql_exception $e) {
+        } catch (QueryException $e) {
             self::assertSame(1049, $e->getCode());
         }
     }
@@ -566,14 +568,14 @@ class EzSqlTest extends TestCase
         try {
             $this->db->get_var('SELECT * FROM ezsql_missing WHERE id = ?', params: [1]);
             self::fail('No exception for a missing table');
-        } catch (mysqli_sql_exception $e) {
+        } catch (QueryException $e) {
             self::assertSame([1146, '42S02'], [$e->getCode(), $e->getSqlState()]);
         }
         foreach (['SELECT ?, ?' => ['a'], 'SELECT ?' => ['a', 'b'], 'SELECT :a' => ['b' => 1], 'SELECT :a, ?' => ['a' => 1, 2]] as $sql => $params) {
             try {
                 $this->db->get_var($sql, params: $params);
                 self::fail("No exception for: {$sql}");
-            } catch (mysqli_sql_exception $e) {
+            } catch (QueryException $e) {
                 self::assertSame('HY093', $e->getSqlState(), $sql);
                 self::assertStringContainsString('Invalid parameter number', $e->getMessage(), $sql);
             }
@@ -652,7 +654,7 @@ class EzSqlTest extends TestCase
         $ret = $this->db->selectAssoc('SELECT * FROM ezsql_no_such_table');
         self::assertTrue($ret->is_error());
         self::assertStringContainsString("doesn't exist", implode(' ', $ret->get_error_message()));
-        $this->expectException(mysqli_sql_exception::class);
+        $this->expectException(QueryException::class);
         $this->db->get_results('SELECT * FROM ezsql_no_such_table');
     }
 

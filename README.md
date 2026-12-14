@@ -25,10 +25,10 @@ $row = $db->get_row("SELECT * FROM users WHERE id = 1");          // ['id' => '1
 $db->default_return = \ThreeDevs\QuickPdo\EzSql::OBJECT;           // rows as objects by default
 ```
 
-As with ezSQL on mysqli: values come back as strings, SQL is sent as written, and errors throw
-`mysqli_sql_exception` when mysqli reports errors strictly (the PHP 8.1+ default). Set `$db->throw_errors = false`
-to get ezSQL's quiet mode (methods return `false` and record `last_error`). To keep the old class name, alias or
-extend it: `class ezSQL_mysqli extends \ThreeDevs\QuickPdo\EzSql {}`.
+As with ezSQL on mysqli, values come back as strings and SQL is sent as written. SQL and connection errors throw
+`ThreeDevs\QuickPdo\QueryException` (see v5.0 below). Set `$db->throw_errors = false` to get ezSQL's quiet mode
+(methods return `false` and record `last_error`). To keep the old class name, extend it:
+`class ezSQL_mysqli extends \ThreeDevs\QuickPdo\EzSql {}`.
 
 ### Bound parameters (v3.3)
 
@@ -98,6 +98,25 @@ $pdo = $db->getPDO();                                              // the same P
   parameters: `public function query($sql, $params = [], $query_return = null)`, and pass them on to
   `parent::query()`. A subclass of `QuickPdo` that overrides `query()` no longer sees the `select*()` queries,
   which now run through `quickQuery()`.
+
+### QueryException, no mysqli (v5.0)
+
+EzSql's SQL and connection errors throw `ThreeDevs\QuickPdo\QueryException`. It carries what native mysqli
+reported: `getCode()` is the server's error number (`1062` for a duplicate key), `getMessage()` its message and
+`getSqlState()` the SQLSTATE. It extends `PDOException`, and `getPrevious()` is the original `PDOException`.
+
+```php
+try {
+    $db->query("INSERT INTO users (email) VALUES ('a@example.com')");
+} catch (\ThreeDevs\QuickPdo\QueryException $e) {
+    if ($e->getCode() === 1062) { /* already there */ }
+}
+```
+
+**Upgrading from 4.x:**
+- Catch `QueryException` (or `PDOException`) where you caught `mysqli_sql_exception`.
+- `$throw_errors` is `true` by default and no longer follows `mysqli_report()`. Set it to `false` for the quiet mode.
+- The package no longer uses ext-mysqli.
 
 PHP version 7.4
 
