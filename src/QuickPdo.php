@@ -5,6 +5,7 @@ namespace ThreeDevs\QuickPdo;
 use PDO;
 use PDOException;
 use ThreeDevs\CallReturn\CallReturn;
+use Throwable;
 
 class QuickPdo
 {
@@ -93,9 +94,10 @@ class QuickPdo
         return $this->quickQuery($sql, $replacers, $query_return);
     }
 
+    /** @return QueryResult */
     public function quickQuery(string $sql, array $replacers = [], int $query_return = self::QUERY_RETURN_STATEMENT): CallReturn
     {
-        $ret = new CallReturn();
+        $ret = new QueryResult();
 
         try {
             $statement = $this->connection()->prepare($sql);
@@ -126,10 +128,40 @@ class QuickPdo
             $ret->add_success($return_value);
         }
         catch (PDOException $e){
-            $ret->add_error($e->getMessage());
+            $ret->add_exception($e);
         }
 
         return $ret;
+    }
+
+    /**
+     * Runs $work($this) in a transaction and returns what it returns. The transaction is rolled back when
+     * $work throws, or returns a CallReturn error. A failed query does not throw by itself: use orThrow()
+     * on each one, or the work goes on and is committed.
+     *
+     * Inside an open transaction on this connection $work joins it, and its owner commits or rolls back.
+     * $work runs up to $attempts times when a deadlock is thrown, so it must be safe to repeat.
+     *
+     * @return mixed
+     */
+    public function transaction(callable $work, int $attempts = 3)
+    {
+        $pdo = $this->connection();
+        if ($pdo->inTransaction()) return $work($this);
+
+        for ($attempt = 1; ; $attempt++) {
+            $pdo->beginTransaction();
+            try {
+                $result = $work($this);
+                if ($result instanceof CallReturn && $result->is_error()) $pdo->rollBack();
+                else $pdo->commit();
+                return $result;
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                $deadlock = $e instanceof PDOException && QueryException::from($e)->getSqlState() === '40001';
+                if (!$deadlock || $attempt >= $attempts) throw $e;
+            }
+        }
     }
 
     /** Private, so a subclass's own select() (EzSql has ezSQL's) never replaces it here. */
@@ -178,54 +210,64 @@ class QuickPdo
         return $ret;
     }
 
+    /** @return QueryResult */
     public function selectAssoc(string $sql, array $replacers = [], bool $single = false)
     {
         return $this->select('assoc', $sql, $replacers, '', $single);
     }
 
+    /** @return QueryResult */
     public function selectNum(string $sql, array $replacers = [], bool $single = false)
     {
         return $this->select('num', $sql, $replacers, '', $single);
     }
 
+    /** @return QueryResult */
     public function selectObject(string $sql, array $replacers = [], bool $single = false)
     {
         return $this->select('object', $sql, $replacers, '', $single);
     }
 
+    /** @return QueryResult */
     public function selectColumn(string $sql, array $replacers = [], bool $single = false)
     {
         return $this->select('column', $sql, $replacers, '', $single);
     }
 
+    /** @return QueryResult */
     public function selectKeyPair(string $sql, array $replacers = [], bool $single = false)
     {
         return $this->select('key_pair', $sql, $replacers, '', $single);
     }
 
+    /** @return QueryResult */
     public function selectUniqueIndexed(string $sql, array $replacers = [])
     {
         return $this->select('unique_indexed', $sql, $replacers);
     }
 
+    /** @return QueryResult */
     public function selectGroupIndexed(string $sql, array $replacers = [])
     {
         return $this->select('group_indexed', $sql, $replacers);
     }
 
+    /** @return QueryResult */
     public function selectGroupIndexedColumn(string $sql, array $replacers = [])
     {
         return $this->select('group_indexed_column', $sql, $replacers);
     }
 
+    /** @return QueryResult */
     public function selectClass(string $sql, string $class, array $replacers = [], bool $single = false)
     {
         return $this->select('class', $sql, $replacers, $class, $single);
     }
 
+    /** @return QueryResult */
     public function insert(string $table, array $data)
     {
-        $ret = new CallReturn();
+        $ret = new QueryResult();
 
         $cols = array_keys($data);
 
@@ -241,14 +283,16 @@ class QuickPdo
             $ret->add_success($this->connection()->lastInsertId());
 
         } catch (PDOException $e){
-            $ret->add_error($e->getMessage());
+            $ret->add_exception($e);
         }
 
         return $ret;
     }
+
+    /** @return QueryResult */
     public function insert_multiple(string $table, array $rows)
     {
-        $ret = new CallReturn();
+        $ret = new QueryResult();
 
         if (empty($rows)) {
             $ret->add_error('No data provided');
@@ -312,15 +356,16 @@ class QuickPdo
             ]);
 
         } catch (PDOException $e) {
-            $ret->add_error($e->getMessage());
+            $ret->add_exception($e);
         }
 
         return $ret;
     }
 
+    /** @return QueryResult */
     public function update(string $table, array $data, string $condition_part = '', array $condition_values = [])
     {
-        $ret = new CallReturn();
+        $ret = new QueryResult();
 
         $replacers = self::array_combine_duplicate_keys($data, $condition_values);
 
@@ -350,15 +395,16 @@ class QuickPdo
             $ret->add_success($statement->rowCount());
 
         } catch (PDOException $e){
-            $ret->add_error($e->getMessage());
+            $ret->add_exception($e);
         }
 
         return $ret;
     }
 
+    /** @return QueryResult */
     public function delete(string $table, string $condition_part = '', array $condition_values = [])
     {
-        $ret = new CallReturn();
+        $ret = new QueryResult();
 
         $sql = 'DELETE FROM '.$table;
 
@@ -376,7 +422,7 @@ class QuickPdo
             $ret->add_success($statement->rowCount());
 
         } catch (PDOException $e){
-            $ret->add_error($e->getMessage());
+            $ret->add_exception($e);
         }
 
         return $ret;
@@ -386,12 +432,12 @@ class QuickPdo
     {
         $output = $a;
         foreach ($b as $i=>$v){
-            if(isset($output[$i])){
+            if(array_key_exists($i, $output)){
                 $limit = 0;
                 $new_key = $i;
                 while (++$limit <= 1000){
                     $new_key = $i.$limit;
-                    if(!isset($output[$new_key])){
+                    if(!array_key_exists($new_key, $output)){
                         $limit = 0;
                         break;
                     }

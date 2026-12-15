@@ -88,7 +88,7 @@ $pdo = $db->getPDO();                                              // the same P
 ```
 
 - QuickPdo's methods keep QuickPdo's behaviour: they return a `CallReturn`, and an SQL error is a `CallReturn`
-  error, not an exception. They use the connection's ezSQL flags, so values come back as strings.
+  error, not an exception (see `orThrow()` below). They use the connection's ezSQL flags, so values come back as strings.
 - The connection opens on first use, as with ezSQL; `closeConnection()` is `disconnect()`.
 - `query()` is ezSQL's. QuickPdo's `query()` is `quickQuery()`, or `query()` given a `QUERY_RETURN_*` mode.
 - QuickPdo's connection flags come from `connectionOptions()`: a subclass adds or changes them with
@@ -117,6 +117,35 @@ try {
 - Catch `QueryException` (or `PDOException`) where you caught `mysqli_sql_exception`.
 - `$throw_errors` is `true` by default and no longer follows `mysqli_report()`. Set it to `false` for the quiet mode.
 - The package no longer uses ext-mysqli.
+
+### orThrow() and transaction() (v5.1)
+
+QuickPdo's query methods still return a `CallReturn` (now its subclass `QueryResult`). Where the code must not go on
+after a failed query, add `orThrow()`: it throws the `QueryException`, or returns the same result after a success.
+
+```php
+$user = $db->selectObject("SELECT * FROM users WHERE id = :id", ['id' => $id], true)->orThrow()->get_data();
+
+$ret = $db->insert('users', ['email' => $email]);
+if ($ret->is_error() && $ret->getException()->getCode() === 1062) { /* already there */ }
+```
+
+`transaction()` commits when the callback returns, and rolls back when it throws or returns a `CallReturn` error:
+
+```php
+$orderId = $db->transaction(function ($db) use ($order, $items) {
+    $id = $db->insert('orders', $order)->orThrow()->get_data();
+    foreach ($items as $item) $db->insert('order_items', ['order_id' => $id] + $item)->orThrow();
+    return $id;
+});
+```
+
+- A failed query does not throw by itself inside `transaction()`. Use `orThrow()` on each one.
+- Inside an open transaction the callback joins it; the outer one commits or rolls back.
+- When a deadlock is thrown the callback runs again, three times in all by default, so keep emails and other side
+  effects outside it.
+- Fixed: `update()` with a column set to `null` and a condition value of the same name wrote the condition's value to
+  the column. The condition value is now renamed, as for any other duplicate name (`name` becomes `:name1`).
 
 PHP version 7.4
 

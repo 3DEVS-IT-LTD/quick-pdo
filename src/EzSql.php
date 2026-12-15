@@ -29,7 +29,7 @@ use stdClass;
  * It is a QuickPdo: selectAssoc(), selectKeyPair(), insert(), update(), delete(),
  * insert_multiple(), quickQuery() and getPDO() run on the same connection, so inside
  * the same transactions. They keep QuickPdo's behaviour (a CallReturn; an SQL error
- * is a CallReturn error, not an exception), with this connection's flags: values come
+ * is a CallReturn error, thrown only by orThrow()), with this connection's flags: values come
  * back as strings. query() is ezSQL's; QuickPdo's query() is quickQuery() here.
  *
  * Method signatures are untyped on purpose: subclasses written for ezSQL
@@ -894,26 +894,16 @@ class EzSql extends QuickPdo
         return (bool)$this->throw_errors;
     }
 
-    /** The server's code, message and SQLSTATE, as native mysqli reported them. */
     private function convert(PDOException $e): QueryException
     {
-        list($sqlstate, $code, $message) = self::parts($e);
-        return new QueryException($message, $code, $sqlstate, $e);
+        return QueryException::from($e);
     }
 
     /** [SQLSTATE, driver error code, driver message] of a PDOException. */
     private static function parts(PDOException $e): array
     {
-        $info = $e->errorInfo;
-        if (is_array($info) && isset($info[1], $info[2])) {
-            return [(string)($info[0] ?? 'HY000'), (int)$info[1], (string)$info[2]];
-        }
-        // "SQLSTATE[HY000] [2002] Connection refused"
-        if (preg_match('/^SQLSTATE\[(\w+)\]\s*\[(\d+)\]\s*(.*)$/s', $e->getMessage(), $m)) {
-            return [$m[1], (int)$m[2], $m[3]];
-        }
-        // PDO's own errors, e.g. HY093 for a missing or unknown parameter.
-        return [is_array($info) && !empty($info[0]) ? (string)$info[0] : 'HY000', (int)$e->getCode(), $e->getMessage()];
+        $error = QueryException::from($e);
+        return [$error->getSqlState(), $error->getCode(), $error->getMessage()];
     }
 
     private static function charset($encoding): string
