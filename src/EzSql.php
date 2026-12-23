@@ -190,7 +190,8 @@ class EzSql extends QuickPdo
             // mysqli returns every value as a string; PDO would return ints and floats.
             PDO::ATTR_STRINGIFY_FETCHES => true,
             // mysqli::query() runs one statement only.
-            PDO::MYSQL_ATTR_MULTI_STATEMENTS => false,
+            // PHP 8.5 calls the constant on PDO outdated; the new one exists since 8.4.
+            (PHP_VERSION_ID >= 80400 ? \Pdo\Mysql::ATTR_MULTI_STATEMENTS : PDO::MYSQL_ATTR_MULTI_STATEMENTS) => false,
         ]);
     }
 
