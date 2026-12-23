@@ -204,6 +204,12 @@ class EzSql extends QuickPdo
         return $this->dbh;
     }
 
+    /** SQL built with param() / param_list() works in QuickPdo's methods too: selectObject(), update(), ... */
+    protected function replacers(string $sql, array $replacers): array
+    {
+        return self::with_registered($sql, $replacers);
+    }
+
     /** QuickPdo's name for disconnect(). */
     public function closeConnection()
     {

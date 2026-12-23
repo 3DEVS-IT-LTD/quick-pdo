@@ -2,8 +2,10 @@
 
 namespace ThreeDevs\QuickPdo;
 
+use InvalidArgumentException;
 use PDO;
 use PDOException;
+use PDOStatement;
 use ThreeDevs\CallReturn\CallReturn;
 use Throwable;
 
@@ -100,13 +102,7 @@ class QuickPdo
         $ret = new QueryResult();
 
         try {
-            $statement = $this->connection()->prepare($sql);
-
-            foreach($replacers as $col => $val){
-                $statement->bindValue(':'.$col, $val);
-            }
-
-            $statement->execute();
+            $statement = $this->run_bound($sql, $replacers);
 
             $return_value = null;
 
@@ -270,15 +266,10 @@ class QuickPdo
         $ret = new QueryResult();
 
         $cols = array_keys($data);
+        self::check_columns($cols);
 
         try {
-            $statement = $this->connection()->prepare('INSERT INTO '.$table.' (`'.implode('`,`', $cols).'`) VALUES (:'.implode(',:', $cols).')');
-
-            foreach($data as $col => $val){
-                $statement->bindValue(':'.$col, $val);
-            }
-
-            $statement->execute();
+            $this->run_bound('INSERT INTO '.$table.' (`'.implode('`,`', $cols).'`) VALUES (:'.implode(',:', $cols).')', $data);
 
             $ret->add_success($this->connection()->lastInsertId());
 
@@ -307,6 +298,7 @@ class QuickPdo
 
         // First row determines columns
         $columns = array_keys($rows[0]);
+        self::check_columns($columns);
 
         // Validate all rows have same columns
         foreach ($rows as $index => $row) {
@@ -327,9 +319,9 @@ class QuickPdo
 
                 foreach ($row as $column => $value) {
 
-                    $placeholder = ':' . $column . '_' . $rowIndex;
+                    $placeholder = $column . '_' . $rowIndex;
 
-                    $rowPlaceholders[] = $placeholder;
+                    $rowPlaceholders[] = ':' . $placeholder;
 
                     $bindings[$placeholder] = $value;
                 }
@@ -342,13 +334,7 @@ class QuickPdo
             (`' . implode('`,`', $columns) . '`)
             VALUES ' . implode(',', $placeholders);
 
-            $statement = $this->connection()->prepare($sql);
-
-            foreach ($bindings as $placeholder => $value) {
-                $statement->bindValue($placeholder, $value);
-            }
-
-            $statement->execute();
+            $statement = $this->run_bound($sql, $bindings);
 
             $ret->add_success([
                 'inserted_rows' => $statement->rowCount(),
@@ -367,6 +353,7 @@ class QuickPdo
     {
         $ret = new QueryResult();
 
+        self::check_columns(array_keys($data));
         $replacers = self::array_combine_duplicate_keys($data, $condition_values);
 
         $sql = 'UPDATE '.$table.' SET';
@@ -374,7 +361,7 @@ class QuickPdo
         $updates = [];
 
         foreach($data as $col => $val){
-            $updates[] = " $col = :$col";
+            $updates[] = " `$col` = :$col";
         }
 
         $sql .= implode(', ', $updates);
@@ -384,15 +371,7 @@ class QuickPdo
         }
 
         try {
-            $statement = $this->connection()->prepare($sql);
-
-            foreach($replacers as $col => $val){
-                $statement->bindValue(':'.$col, $val);
-            }
-
-            $statement->execute();
-
-            $ret->add_success($statement->rowCount());
+            $ret->add_success($this->run_bound($sql, $replacers)->rowCount());
 
         } catch (PDOException $e){
             $ret->add_exception($e);
@@ -411,21 +390,83 @@ class QuickPdo
         if(strlen($condition_part)) $sql .= " WHERE ".$condition_part;
 
         try {
-            $statement = $this->connection()->prepare($sql);
-
-            foreach($condition_values as $col => $val){
-                $statement->bindValue(':'.$col, $val);
-            }
-
-            $statement->execute();
-
-            $ret->add_success($statement->rowCount());
+            $ret->add_success($this->run_bound($sql, $condition_values)->rowCount());
 
         } catch (PDOException $e){
             $ret->add_exception($e);
         }
 
         return $ret;
+    }
+
+    /** All rows as objects; [] when there are none. A failed query throws its QueryException. */
+    public function fetchObjects(string $sql, array $replacers = []): array
+    {
+        return $this->selectObject($sql, $replacers)->orThrow()->get_data();
+    }
+
+    /** The first row as an object, or null when there is none. A failed query throws. */
+    public function fetchObject(string $sql, array $replacers = []): ?object
+    {
+        return $this->selectObject($sql, $replacers, true)->orThrow()->get_data() ?: null;
+    }
+
+    /**
+     * The first column of the first row, or null when there is no row.
+     *
+     * @return mixed
+     */
+    public function fetchValue(string $sql, array $replacers = [])
+    {
+        $row = $this->selectNum($sql, $replacers, true)->orThrow()->get_data();
+        return $row ? $row[0] : null;
+    }
+
+    /** The first column of every row, as a list. A failed query throws. */
+    public function fetchColumn(string $sql, array $replacers = []): array
+    {
+        return $this->selectColumn($sql, $replacers)->orThrow()->get_data();
+    }
+
+    /** The first column as keys, the second as values. A failed query throws. */
+    public function fetchPairs(string $sql, array $replacers = []): array
+    {
+        return $this->selectKeyPair($sql, $replacers)->orThrow()->get_data();
+    }
+
+    /** Runs a write and returns the number of changed rows. A failed query throws. */
+    public function execute(string $sql, array $replacers = []): int
+    {
+        return $this->quickQuery($sql, $replacers, self::QUERY_RETURN_ROW_COUNT)->orThrow()->get_data();
+    }
+
+    /** Values that the SQL needs besides $replacers. EzSql adds the ones registered with param(). */
+    protected function replacers(string $sql, array $replacers): array
+    {
+        return $replacers;
+    }
+
+    private function run_bound(string $sql, array $replacers): PDOStatement
+    {
+        $replacers = $this->replacers($sql, $replacers);
+        foreach ($replacers as $col => $val) {
+            // PDO would save the word "Array".
+            if (is_array($val)) throw new InvalidArgumentException("The value for :$col is an array; it must be a string, number, bool or null.");
+        }
+
+        $statement = $this->connection()->prepare($sql);
+        foreach ($replacers as $col => $val) $statement->bindValue(':'.$col, $val);
+        $statement->execute();
+
+        return $statement;
+    }
+
+    /** Column names are written into the SQL, so only plain names pass: array keys may come from a request. */
+    private static function check_columns(array $columns): void
+    {
+        foreach ($columns as $column) {
+            if (!preg_match('/^\w+$/D', (string)$column)) throw new InvalidArgumentException('Not a column name: '.$column);
+        }
     }
 
     public static function array_combine_duplicate_keys(array $a, array $b)

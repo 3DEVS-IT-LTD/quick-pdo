@@ -147,6 +147,30 @@ $orderId = $db->transaction(function ($db) use ($order, $items) {
 - Fixed: `update()` with a column set to `null` and a condition value of the same name wrote the condition's value to
   the column. The condition value is now renamed, as for any other duplicate name (`name` becomes `:name1`).
 
+### fetch*() and execute() (v5.2)
+
+Short forms of the select methods that throw a `QueryException` when the query fails and return the data itself.
+Rows are objects.
+
+```php
+$users = $db->fetchObjects("SELECT * FROM users WHERE status = :status", ['status' => 'active']); // [] when none
+$user  = $db->fetchObject("SELECT * FROM users WHERE id = :id", ['id' => $id]);                   // null when none
+$total = $db->fetchValue("SELECT COUNT(*) FROM users");                                           // null when no row
+$names = $db->fetchColumn("SELECT name FROM users");
+$byId  = $db->fetchPairs("SELECT id, name FROM users");
+$rows  = $db->execute("UPDATE users SET status = 'old' WHERE seen < :day", ['day' => $day]);      // changed rows
+```
+
+- Every value is sent as a string, as in the other QuickPdo methods, so `LIMIT :n` does not work: write
+  `LIMIT ".(int)$n`.
+- `fetchValue()` returns an empty string as an empty string. EzSql's `get_var()` turns it into `null`.
+- On an `EzSql`, all of QuickPdo's methods now accept SQL built with `EzSql::param()` and `param_list()`, also in the
+  condition of `update()` and `delete()`.
+- `insert()`, `insert_multiple()` and `update()` take plain column names only (letters, digits, `_`) and throw an
+  `InvalidArgumentException` for anything else, so array keys from a request cannot become SQL. `update()` quotes the
+  names, so reserved words such as `order` work.
+- An array as a value throws an `InvalidArgumentException`. PDO used to save the word `Array`.
+
 PHP version 7.4
 
 @category    library\
