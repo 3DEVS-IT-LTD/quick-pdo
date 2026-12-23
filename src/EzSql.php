@@ -338,15 +338,7 @@ class EzSql extends QuickPdo
         $this->last_query = $query;
         $params = self::with_registered($query, $params);
 
-        if ($this->should_record_queries()) {
-            $source = [];
-            foreach (debug_backtrace() as $frame) {
-                $source[] = ['line' => $frame['line'] ?? null, 'file' => $frame['file'] ?? null];
-            }
-            $this->all_queries[] = ['query' => $query, 'source' => $source];
-        }
-
-        $this->count(true, true);
+        $this->before_query($query);
         $timer = $this->num_queries;
         $this->timer_start($timer);
 
@@ -861,6 +853,19 @@ class EzSql extends QuickPdo
     public function dumpvar($mixed)
     {
         $this->vardump($mixed);
+    }
+
+    /** Counts every query, QuickPdo's too, and keeps it in $all_queries when should_record_queries() says so. */
+    protected function before_query(string $sql): void
+    {
+        if ($this->should_record_queries()) {
+            $source = [];
+            foreach (array_slice(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS), 1) as $frame) {
+                $source[] = ['line' => $frame['line'] ?? null, 'file' => $frame['file'] ?? null];
+            }
+            $this->all_queries[] = ['query' => $sql, 'source' => $source];
+        }
+        $this->count(true, true);
     }
 
     /** Whether to keep every query in $all_queries. Override to tie it to an application flag. */

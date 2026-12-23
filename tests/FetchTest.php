@@ -44,6 +44,48 @@ class FetchTest extends TestCase
     }
 
     #[DataProvider('connections')]
+    public function testFetchObjectsBy(string $class): void
+    {
+        $db = self::open($class);
+        $rows = $db->fetchObjectsBy('SELECT id, name FROM fetch_rows WHERE id > :min ORDER BY id', 'id', ['min' => 1]);
+        self::assertSame([2, 3, 4], array_keys($rows));
+        self::assertSame("O'Brien", $rows[2]->name);
+
+        // A later row replaces an earlier one, and NULL is the key ''.
+        $rows = $db->fetchObjectsBy("SELECT IF(id < 3, 'low', NULL) AS part, id FROM fetch_rows ORDER BY id", 'part');
+        self::assertSame(['low', ''], array_keys($rows));
+        self::assertEquals([2, 4], [$rows['low']->id, $rows['']->id]);
+
+        self::assertSame([], $db->fetchObjectsBy('SELECT id FROM fetch_rows WHERE id > 99', 'id'));
+    }
+
+    #[DataProvider('connections')]
+    public function testFetchObjectsByRefusesAColumnTheRowsDoNotHave(string $class): void
+    {
+        $db = self::open($class);
+        $this->expectException(InvalidArgumentException::class);
+        $db->fetchObjectsBy('SELECT id FROM fetch_rows', 'name');
+    }
+
+    public function testEzSqlCountsAndKeepsTheQueriesOfQuickPdoMethodsToo(): void
+    {
+        $db = self::open(EzSql::class);
+        $before = $db->num_queries;
+        $db->fetchObjects('SELECT 1 AS a');
+        $db->get_results('SELECT 2 AS a');
+        self::assertSame($before + 2, $db->num_queries);
+        self::assertSame([], $db->all_queries);
+
+        $db->record_queries = true;
+        $db->fetchObject('SELECT 3 AS a WHERE 1 = :one', ['one' => 1]);
+        $db->get_row('SELECT 4 AS a');
+        $db->insert('fetch_rows', ['id' => 9])->orThrow();
+        self::assertSame(['SELECT 3 AS a WHERE 1 = :one', 'SELECT 4 AS a'], array_slice(array_column($db->all_queries, 'query'), 0, 2));
+        self::assertStringContainsString('fetch_rows', $db->all_queries[2]['query']);
+        self::assertContains(__FILE__, array_column($db->all_queries[0]['source'], 'file'));
+    }
+
+    #[DataProvider('connections')]
     public function testFetchObject(string $class): void
     {
         $db = self::open($class);

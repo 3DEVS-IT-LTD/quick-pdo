@@ -158,6 +158,7 @@ $user  = $db->fetchObject("SELECT * FROM users WHERE id = :id", ['id' => $id]); 
 $total = $db->fetchValue("SELECT COUNT(*) FROM users");                                           // null when no row
 $names = $db->fetchColumn("SELECT name FROM users");
 $byId  = $db->fetchPairs("SELECT id, name FROM users");
+$users = $db->fetchObjectsBy("SELECT * FROM users", 'id');                                             // keyed by id (v5.3)
 $rows  = $db->execute("UPDATE users SET status = 'old' WHERE seen < :day", ['day' => $day]);      // changed rows
 ```
 
@@ -170,6 +171,10 @@ $rows  = $db->execute("UPDATE users SET status = 'old' WHERE seen < :day", ['day
   `InvalidArgumentException` for anything else, so array keys from a request cannot become SQL. `update()` quotes the
   names, so reserved words such as `order` work.
 - An array as a value throws an `InvalidArgumentException`. PDO used to save the word `Array`.
+- `fetchObjectsBy()` (v5.3) keys the rows by a column, like the second argument of EzSql's `get_results()`. A later row
+  with the same value replaces an earlier one; a column that the rows do not have throws an `InvalidArgumentException`.
+- Since v5.3 an `EzSql` also counts QuickPdo's queries in `$num_queries` and keeps them in `$all_queries` while
+  `$record_queries` is on. A subclass of `QuickPdo` can override `before_query($sql)` for the same purpose.
 
 PHP version 7.4
 

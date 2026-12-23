@@ -405,6 +405,20 @@ class QuickPdo
         return $this->selectObject($sql, $replacers)->orThrow()->get_data();
     }
 
+    /**
+     * All rows as objects, keyed by $column; a later row with the same value replaces an earlier one.
+     * A failed query throws, and so does a column that the rows do not have.
+     */
+    public function fetchObjectsBy(string $sql, string $column, array $replacers = []): array
+    {
+        $rows = [];
+        foreach ($this->fetchObjects($sql, $replacers) as $row) {
+            if (!property_exists($row, $column)) throw new InvalidArgumentException("The rows have no column $column.");
+            $rows[(string)$row->$column] = $row;
+        }
+        return $rows;
+    }
+
     /** The first row as an object, or null when there is none. A failed query throws. */
     public function fetchObject(string $sql, array $replacers = []): ?object
     {
@@ -440,6 +454,11 @@ class QuickPdo
         return $this->quickQuery($sql, $replacers, self::QUERY_RETURN_ROW_COUNT)->orThrow()->get_data();
     }
 
+    /** Called with the SQL of every query of this class before it runs, for example to count or keep them. */
+    protected function before_query(string $sql): void
+    {
+    }
+
     /** Values that the SQL needs besides $replacers. EzSql adds the ones registered with param(). */
     protected function replacers(string $sql, array $replacers): array
     {
@@ -454,6 +473,7 @@ class QuickPdo
             if (is_array($val)) throw new InvalidArgumentException("The value for :$col is an array; it must be a string, number, bool or null.");
         }
 
+        $this->before_query($sql);
         $statement = $this->connection()->prepare($sql);
         foreach ($replacers as $col => $val) $statement->bindValue(':'.$col, $val);
         $statement->execute();
